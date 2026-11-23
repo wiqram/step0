@@ -106,17 +106,24 @@ ensure_auth() {
   ensure_user "$puser" "$pw"
   nt access "$puser" 'yolo-*' read-only >/dev/null 2>&1
   for old in $(nt user list 2>/dev/null | grep -oE '^user [a-z0-9_.-]+' | awk '{print $2}'); do
-    case "$old" in "$puser"|step0|alertmanager|yolo|'*') ;; *) nt user del "$old" >/dev/null 2>&1 && info "removed stale reader user $old" ;; esac
+    case "$old" in "$puser"|step0|alertmanager|yolo|yolo-alert-reader|'*') ;; *) nt user del "$old" >/dev/null 2>&1 && info "removed stale reader user $old" ;; esac
   done
   # Publishers authenticate with tokens only, but ntfy needs a password on the account:
   # a random throwaway nobody stores is the right value.
   ensure_user step0 "$(genpass)"; ensure_user alertmanager "$(genpass)"; ensure_user yolo "$(genpass)"
+  # yolo-alert-reader (2026-11-23, operator-approved): READ-only on yolo-grafana, for yolo's
+  # LEARN-13F alert delivery proof (reads the topic back to prove a push was delivered). Its
+  # token is mirrored by the yolo repo to kv/yolo/ops-automation NTFY_READ_TOKEN (SOPS); if
+  # ensure_token ever issues a new one, update that manifest (docs/runbooks/ALERT_DELIVERY_PROOF.md).
+  ensure_user yolo-alert-reader "$(genpass)"
   nt access step0        'yolo-*'                      read-write >/dev/null 2>&1
   nt access alertmanager 'yolo-private-cloud-platform' write-only >/dev/null 2>&1
   nt access yolo         'yolo-*'                      write-only >/dev/null 2>&1
+  nt access yolo-alert-reader 'yolo-grafana'            read-only  >/dev/null 2>&1
   ensure_token step0        NTFY_TOKEN_STEP0
   ensure_token alertmanager NTFY_TOKEN_ALERTMANAGER
   ensure_token yolo         NTFY_TOKEN_YOLO
+  ensure_token yolo-alert-reader NTFY_TOKEN_ALERT_READER
 }
 
 # kv/ntfy/yolo {url, token} for the yolo side to template in. Best-effort: Vault may be
