@@ -793,6 +793,102 @@ else
 fi
 
 # ============================== 5. HOST STORAGE LAYOUT ==============================
+section "Tenant isolation (SEC-ISO: admission policies, pod->LAN egress, DR archive protection)"
+# --- (1) Admission: each app namespace REFUSES host-level workloads. One attribute per probe (a
+# combined pod would prove only the first rule), PASS only when the denial names a policy or
+# PodSecurity (a typo / RBAC error / dead API also "refuses"), plus a positive control.
+_ti_probe() {  # <ns> <label> <spec-fragment>
+  local out
+  out="$(kubectl create --dry-run=server -n "$1" -f - 2>&1 <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: verify-iso-probe}
+spec:
+  $3
+  containers: [{name: c, image: busybox, command: [sleep, "1"]$4}]
+YAML
+)"
+  case "$out" in
+    *"tenant-pod-hardening"*|*"PodSecurity"*|*"violates PodSecurity"*) return 0 ;;
+    *"created (server dry run)"*) return 1 ;;
+    *) return 2 ;;
+  esac
+}
+_ti_any=0
+for _ns in yolo predictonomy dyingpaleblue qcguy qcx aisucks bestrentaladmin ollama; do
+  kubectl get ns "$_ns" >/dev/null 2>&1 || continue
+  _ti_any=1
+  for _t in "privileged|volumes: []|, securityContext: {privileged: true}" \
+            "hostPID|hostPID: true|" \
+            "hostPath|volumes: [{name: h, hostPath: {path: /}}]|" \
+            "hostNetwork|hostNetwork: true|" \
+            "cap-add|volumes: []|, securityContext: {capabilities: {add: [SYS_ADMIN]}}"; do
+    IFS='|' read -r _lbl _spec _extra <<<"$_t"
+    _ti_probe "$_ns" "$_lbl" "$_spec" "$_extra"; _rc=$?
+    case $_rc in
+      0) pass "$_ns refuses a pod with $_lbl" ;;
+      1) fail "$_ns ADMITTED a pod with $_lbl — tenant isolation is not enforcing. Re-apply: ./tenant-isolation.sh --ensure" ;;
+      *) warn "$_ns/$_lbl: could not prove a policy denial (API error?) — check by hand" ;;
+    esac
+  done
+done
+[ "$_ti_any" = 1 ] || warn "no app namespaces exist yet — admission checks skipped (the VAP binds by name, so they will be covered when created)"
+# opsrunner's Job shape, as opsrunner (this is the path SEC-ISO-01 described)
+if kubectl get sa opsrunner -n yolo >/dev/null 2>&1; then
+  _oj="$(kubectl create --dry-run=server --as=system:serviceaccount:yolo:opsrunner -n yolo -f - 2>&1 <<'YAML'
+apiVersion: batch/v1
+kind: Job
+metadata: {name: verify-iso-opsrunner-probe}
+spec:
+  template:
+    spec:
+      hostPID: true
+      restartPolicy: Never
+      volumes: [{name: h, hostPath: {path: /}}]
+      containers: [{name: c, image: busybox, securityContext: {privileged: true}}]
+YAML
+)"
+  case "$_oj" in
+    *"created (server dry run)"*) fail "opsrunner's privileged hostPath Job was ADMITTED — SEC-ISO-01 is open. Re-apply: ./tenant-isolation.sh --ensure" ;;
+    *opsrunner-restricted*|*tenant-pod-hardening*|*PodSecurity*) pass "opsrunner's privileged hostPath Job is DENIED" ;;
+    *) warn "opsrunner Job probe inconclusive (${_oj:0:100})" ;;
+  esac
+  # positive control: the snapshot cron's own Job shape must still be admitted
+  _pc="$(kubectl create job verify-iso-control --from=cronjob/db-snapshot-postgres --dry-run=server -n yolo 2>&1)"
+  case "$_pc" in
+    *"created (server dry run)"*) pass "positive control: a db-snapshot Job is still ADMITTED (the exemption works)" ;;
+    *NotFound*|*"not found"*) : ;;
+    *) fail "positive control FAILED — the isolation policy blocks a legitimate db-snapshot Job (${_pc:0:120}). Roll back: kubectl delete validatingadmissionpolicybinding tenant-pod-hardening-apps" ;;
+  esac
+fi
+# --- (2) pod -> LAN egress block, enforced in the node
+if [ -x "$VR_SELFDIR/pod-egress-guard.sh" ]; then
+  "$VR_SELFDIR/pod-egress-guard.sh" --status >/dev/null 2>&1; case $? in
+    0) pass "pod->LAN egress block enforced in the node (STEP0-POD-EGRESS first in FORWARD)" ;;
+    2) warn "pod-egress-guard: node unreachable — cannot verify" ;;
+    *) fail "pod->LAN egress block NOT enforced — pods can reach the NAS and router. Apply: ./pod-egress-guard.sh --ensure" ;;
+  esac
+fi
+# --- (3) the DR archives: encrypted, not world-readable, export not open to '*'
+_latest="$(ls -1 "$WD_DR_MOUNT"/private-cloud-*.tgz "$WD_DR_MOUNT"/private-cloud-*.tgz.age /mnt/minikube-backups/private-cloud-*.tgz /mnt/minikube-backups/private-cloud-*.tgz.age 2>/dev/null \
+  | sed -E 's#.*/private-cloud-([0-9]{2})-([0-9]{2})-([0-9]{2})\.tgz(\.age)?$#20\3-\1-\2 &#' | sort | tail -1 | cut -d' ' -f2-)"
+if [ -z "$_latest" ]; then warn "no DR archive found to check"
+elif [ ! -r "$_latest" ]; then warn "latest archive $_latest not readable by this user — cannot check its header (re-run with sudo)"
+else
+  if [ "$(head -c 21 "$_latest" 2>/dev/null)" = "age-encryption.org/v1" ]; then pass "latest archive is age-encrypted ($(basename "$_latest"))"
+  else fail "latest archive $(basename "$_latest") is NOT encrypted — it holds the Vault root token + unseal key. Configure backup-age-recipients.txt and re-run the backup"; fi
+  _mode="$(stat -c %a "$_latest" 2>/dev/null)"
+  case "$_mode" in *[0-7]0) pass "latest archive is not world-readable ($_mode)" ;; *) fail "latest archive is world-accessible (mode $_mode): chmod 0600 it" ;; esac
+fi
+if have showmount; then
+  _exp="$(showmount -e "$WD_DR_NAS" 2>/dev/null | grep "$WD_DR_EXPORT" || true)"
+  case "$_exp" in
+    "") : ;;  # OS3 often lists nothing; informational only
+    *"*"*|*"(everyone)"*) fail "NAS export $WD_DR_EXPORT is open to '*' — restrict it to this host in the WD dashboard (docs/architecture.md §7, 'Restricting the NAS export')" ;;
+    *) pass "NAS export $WD_DR_EXPORT is restricted (${_exp//  / })" ;;
+  esac
+fi
+
 section "5. Host storage layout (docs/GM9000-MIGRATION.md §1.2 — partitions are chosen in the INSTALLER)"
 
 # Why this section exists. On 2026-08-07, after the fresh 26.04 install, all three NVMe

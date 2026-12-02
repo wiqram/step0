@@ -41,4 +41,18 @@ assert_eq "$(branch_of dyingpaleblue)" "main" "dyingpaleblue on main (feature br
 assert_eq "$(branch_of aisucks)" "main" "aisucks present in manifest"
 assert_eq "$(branch_of propinvestech)" "main" "propinvestech present in manifest"
 
+
+# ---- encrypted archives (.tgz.age) ----
+got=$(printf '%s\n' "/m/private-cloud-11-30-26.tgz" "/m/private-cloud-12-07-26.tgz.age" | pick_latest_archive)
+assert_eq "$got" "/m/private-cloud-12-07-26.tgz.age" "pick_latest_archive sees .tgz.age and prefers the newer one"
+got=$(printf '%s\n' "/m/private-cloud-12-07-26.tgz.age" "/m/private-cloud-12-14-26.tgz" | pick_latest_archive)
+assert_eq "$got" "/m/private-cloud-12-14-26.tgz" "a newer plain .tgz still wins over an older .tgz.age"
+_t="$(mktemp -d)"; printf 'age-encryption.org/v1\nrest' > "$_t/a"; echo plain > "$_t/b"; cp "$_t/a" "$_t/renamed.tgz"
+archive_is_age "$_t/a" && ok=1 || ok=0; assert_eq "$ok" "1" "archive_is_age: header detected"
+archive_is_age "$_t/b" && ok=1 || ok=0; assert_eq "$ok" "0" "archive_is_age: plaintext is not age"
+archive_is_age "$_t/renamed.tgz" && ok=1 || ok=0; assert_eq "$ok" "1" "archive_is_age: judged by header, not name"
+assert_eq "$(restore_extract_cmd "$_t/b" /s "")" "sudo tar --numeric-owner -xpzf '$_t/b' -C '/s'" "plain archive: original tar command unchanged"
+case "$(restore_extract_cmd "$_t/a" /s /id.key)" in "age -d -i '/id.key' '$_t/a' | sudo tar --numeric-owner -xpz -C '/s'") ok=1 ;; *) ok=0 ;; esac
+assert_eq "$ok" "1" "encrypted archive: decrypts through a pipe, plaintext never on disk"
+rm -rf "$_t"
 exit $fail

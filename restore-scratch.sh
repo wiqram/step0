@@ -15,6 +15,7 @@
 #   ./restore-scratch.sh                 # run all phases from the last completed one
 #   ./restore-scratch.sh --from-phase N  # force-resume at phase N (0-9)
 #   ./restore-scratch.sh --dry-run       # print intended actions, mutate nothing
+#   ./restore-scratch.sh --age-identity PATH   # key for an encrypted .tgz.age archive (else prompted)
 #
 set -u
 
@@ -33,6 +34,7 @@ fi
 # already restored holds 9, so a "fresh box" test would resume past every phase and never die).
 MARKER="${RESTORE_PHASE_MARKER:-/mnt/minikube-backups/.restore-phase}"   # last COMPLETED phase number
 DRY_RUN=0
+AGE_IDENTITY="${RESTORE_AGE_IDENTITY:-}"   # private key for .tgz.age archives (offline; --age-identity PATH)
 FROM_PHASE=""
 LOG_DIR="$SCRIPT_DIR/logs"
 
@@ -40,6 +42,7 @@ LOG_DIR="$SCRIPT_DIR/logs"
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1 ;;
+    --age-identity) shift; AGE_IDENTITY="${1:-}" ;;
     --from-phase) shift; FROM_PHASE="${1:-}" ;;
     -h|--help) grep -E '^#( |$)' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
@@ -269,7 +272,7 @@ phase1_tooling() {
 
   # base packages (ethtool is needed in phase 8 to find the atlantic 10GbE NIC by driver)
   run "sudo apt-get update -y"
-  run "sudo apt-get install -y ca-certificates curl gnupg jq git apt-transport-https nfs-common ethtool"
+  run "sudo apt-get install -y ca-certificates curl gnupg jq git apt-transport-https nfs-common ethtool age"
 
   # Clear :80/:443 now, not at phase 7. A stock Ubuntu ships apache2 enabled, and by the
   # time phase 7 discovers the clash it has already left a half-created NPM container behind.
@@ -457,7 +460,7 @@ phase2_pull() {
   # Mount the WD NFS share if it is not already mounted.
   if [ "$DRY_RUN" = 1 ]; then
     echo "  DRYRUN> sudo mount -t nfs -o hard,timeo=600,retrans=3 $WD_HOST:$WD_EXPORT $WD_MOUNT"
-    echo "  DRYRUN> ls $WD_DEST/private-cloud-*.tgz | pick_latest_archive"
+    echo "  DRYRUN> ls $WD_DEST/private-cloud-*.tgz $WD_DEST/private-cloud-*.tgz.age | pick_latest_archive"
     ARCHIVE_PATH="$BACKUP_DIR/<latest>.tgz"; return
   fi
   if ! mountpoint -q "$WD_MOUNT"; then
@@ -467,10 +470,10 @@ phase2_pull() {
 
   # Find newest archive by date embedded in filename (restore-lib pick_latest_archive).
   local listing latest
-  listing="$(ls "$WD_DEST"/private-cloud-*.tgz 2>/dev/null)" || true
-  [ -n "$listing" ] || die "no private-cloud-*.tgz found in $WD_DEST"
+  listing="$(ls "$WD_DEST"/private-cloud-*.tgz "$WD_DEST"/private-cloud-*.tgz.age 2>/dev/null)" || true
+  [ -n "$listing" ] || die "no private-cloud-*.tgz[.age] found in $WD_DEST"
   latest="$(printf '%s\n' "$listing" | pick_latest_archive)"
-  [ -n "$latest" ] || die "no private-cloud-*.tgz found in $WD_DEST"
+  [ -n "$latest" ] || die "no private-cloud-*.tgz[.age] found in $WD_DEST"
   log "latest backup: $latest"
   # backup-minikube-mnt.sh runs from ROOT's crontab (it needs the 0600 SMB creds), so any
   # archive already sitting in $BACKUP_DIR is root:root 0644. This cp runs as 'cloud', and
@@ -479,7 +482,7 @@ phase2_pull() {
   # on a RE-run (or a box where a backup already landed), which is exactly the DR case.
   # Hand the existing archives to 'cloud' first; harmless when they are already cloud's.
   if [ -e "$BACKUP_DIR/$(basename "$latest")" ] && [ ! -w "$BACKUP_DIR/$(basename "$latest")" ]; then
-    run "sudo chown cloud:cloud '$BACKUP_DIR'/private-cloud-*.tgz"
+    run "sudo chown cloud:cloud '$BACKUP_DIR'/private-cloud-*.tgz*"
   fi
   cp "$latest" "$BACKUP_DIR/" || die "copy from WD Cloud failed"
   ARCHIVE_PATH="$BACKUP_DIR/$(basename "$latest")"
@@ -585,7 +588,23 @@ phase4_extract() {
   # postgres/mysql/mongo (999). Observed 2026-08-07 — vault-0 could not read its own
   # /vault/data/core (ended up 1000:1000 mode 700) and the restore stalled with the platform
   # half-deployed. Same reason 4b below copies with `sudo cp -a`.
-  run "sudo tar --numeric-owner -xpzf '$ARCHIVE_PATH' -C '$stage'"
+  # Encrypted archives (.tgz.age, SEC-ISO-02) are decrypted in a pipe — plaintext never touches
+  # disk. The identity (private key) is held OFFLINE by the operator: pass --age-identity PATH,
+  # set RESTORE_AGE_IDENTITY, or be prompted. Older plain .tgz archives extract as before.
+  if archive_is_age "$ARCHIVE_PATH"; then
+    command -v age >/dev/null || die "archive is age-encrypted but 'age' is not installed (sudo apt install age)"
+    local ident="${AGE_IDENTITY:-}"
+    if [ -z "$ident" ]; then
+      read -r -e -p "Path to the age IDENTITY file (private key, from offline storage): " ident
+    fi
+    [ -r "$ident" ] || die "age identity not readable: $ident"
+    # Prove the identity opens THIS archive before touching the stage (cheap: reads the header only).
+    age -d -i "$ident" "$ARCHIVE_PATH" 2>/dev/null | head -c 1 >/dev/null; [ "${PIPESTATUS[0]}" != 1 ] \
+      || die "age identity $ident cannot decrypt $ARCHIVE_PATH (wrong key?)"
+    run "$(restore_extract_cmd "$ARCHIVE_PATH" "$stage" "$ident")"
+  else
+    run "$(restore_extract_cmd "$ARCHIVE_PATH" "$stage" "")"
+  fi
 
   # 4a. ~/.vault FIRST — only copy of the Vault unseal key/root token. Verify non-empty.
   run "mkdir -p '$HOME/.vault' && chmod 700 '$HOME/.vault'"
@@ -941,6 +960,10 @@ phase8_automation() {
       && log "10gbe-link-watchdog.service installed" || log "WARN: 10gbe-link-watchdog --install failed (re-run by hand)."
     sudo "$SCRIPT_DIR/enable-devbox-kube-access.sh" --install >/dev/null 2>&1 \
       && log "devbox-kube-access.service installed" || log "WARN: enable-devbox-kube-access --install failed (re-run by hand)."
+    sudo "$SCRIPT_DIR/pod-egress-guard.sh" --install >/dev/null 2>&1 \
+      && log "step0-pod-egress-guard.service installed (pods cannot reach the home LAN)" \
+      || log "WARN: pod-egress-guard --install failed — re-run: sudo $SCRIPT_DIR/pod-egress-guard.sh --install"
+    "$SCRIPT_DIR/tenant-isolation.sh" --ensure >/dev/null 2>&1 || log "WARN: tenant-isolation --ensure failed (re-run after the app namespaces exist)"
     sudo "$SCRIPT_DIR/loki-nodeport-guard.sh" --install >/dev/null 2>&1 \
       && log "yolo-loki-nodeport-guard.service installed (SEC-LOKI-NODEPORT)" \
       || log "WARN: loki-nodeport-guard --install failed — Loki NodePort 30310 is UNRESTRICTED. Re-run: sudo $SCRIPT_DIR/loki-nodeport-guard.sh --install"

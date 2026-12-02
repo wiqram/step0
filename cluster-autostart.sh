@@ -141,6 +141,18 @@ self_heal_kubelet_log_rotation() {
   return 0
 }
 
+# Re-assert the pod->LAN egress block (SEC-ISO). It lives in the node's network namespace, so every
+# node restart drops it; this */10 watchdog is what makes that self-repairing. Cheap no-op when
+# present. Best-effort: never changes this script's exit code.
+self_heal_pod_egress() {
+  local out rc
+  out="$("$SELFDIR/pod-egress-guard.sh" --ensure 2>&1)"; rc=$?
+  case "$out" in *"already enforced"*) return 0 ;; esac
+  printf '%s\n' "$out" | while IFS= read -r l; do log "pod-egress: $l"; done
+  [ "$rc" -eq 0 ] && ntfy "pod egress block re-applied" "The pod->LAN egress block was missing (node restarted?) and pod-egress-guard.sh re-applied it. See cluster-autostart.log." default "wrench,cloud"
+  return 0
+}
+
 # Single instance (the */10 watchdog no-ops while a run is in flight).
 exec 9>"$LOCK"; flock -n 9 || exit 0
 
@@ -175,12 +187,12 @@ fi
 
 # 5. Container is running — let k8s self-heal first; only reconcile if it stays unhealthy.
 k8s_ok(){ minikube status -o json 2>/dev/null | grep -q '"APIServer":"Running"' && minikube status -o json 2>/dev/null | grep -q '"Kubelet":"Running"'; }
-for _ in $(seq 1 40); do k8s_ok && { log "cluster healthy (container up, APIServer+Kubelet Running)"; self_heal_vault_injection; self_heal_kubelet_log_rotation; self_heal_dead_rs_pods; exit 0; }; sleep 3; done
+for _ in $(seq 1 40); do k8s_ok && { log "cluster healthy (container up, APIServer+Kubelet Running)"; self_heal_vault_injection; self_heal_kubelet_log_rotation; self_heal_pod_egress; self_heal_dead_rs_pods; exit 0; }; sleep 3; done
 
 # 6. Up but unhealthy after ~2min -> reconcile with `minikube start` (fixes kubeconfig/IP + control plane).
 log "container running but k8s unhealthy after 120s — reconciling with 'minikube start --driver=docker'"
 if timeout 360 minikube start --driver=docker >>"$LOG" 2>&1; then
-  if k8s_ok; then log "reconcile OK — cluster healthy"; self_heal_vault_injection; self_heal_kubelet_log_rotation; self_heal_dead_rs_pods; ntfy "minikube cluster auto-recovered" "Host rebooted; cluster reconciled to healthy via minikube start." default "white_check_mark,cloud"; exit 0
+  if k8s_ok; then log "reconcile OK — cluster healthy"; self_heal_vault_injection; self_heal_kubelet_log_rotation; self_heal_pod_egress; self_heal_dead_rs_pods; ntfy "minikube cluster auto-recovered" "Host rebooted; cluster reconciled to healthy via minikube start." default "white_check_mark,cloud"; exit 0
   else log "minikube start returned but k8s still unhealthy"; ntfy "minikube auto-recover INCOMPLETE" "minikube start ran but APIServer/Kubelet not Running — manual check needed."; exit 1; fi
 else
   log "minikube start FAILED — manual recovery needed (possibly from-scratch). NOT auto-deleting."

@@ -365,4 +365,8 @@ fi
 
 for f in $FOLLOW_ONS; do ensure_followon "${f%%:*}" "${f#*:}"; done
 
+# App namespaces are created by the builds above, AFTER start-scratch.sh ran — label whichever exist
+# now (SEC-ISO Pod Security labels; the admission policies already cover them by name). Idempotent.
+[ "${TAB_SKIP_TENANT_ISOLATION:-0}" = 1 ] || "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/tenant-isolation.sh" --ensure || echo "WARN: tenant-isolation --ensure failed"
+
 echo "trigger-app-builds: all app build jobs triggered."
