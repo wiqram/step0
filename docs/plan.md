@@ -68,6 +68,12 @@ Single unseal key = single point of compromise and no recovery quorum. For a per
 cloud this is a deliberate tradeoff, but at minimum keep the key offline (see #1). Consider
 auto-unseal (transit/cloud KMS) so the key never sits in a file on the host.
 
+### Cross-tenant isolation backlog (2026-12-02) — SEC-ISO-01 … SEC-ISO-09
+Nine items (2 critical, 4 high, 3 medium) from an in-cluster isolation audit. **Details are
+deliberately NOT in this file** — this repo is public and the write-up maps live attack
+paths. They live in the gitignored `docs/private/security-backlog.md` on the prod host.
+Move each item's summary here only once it is fixed and deployed.
+
 ---
 
 ## P1 — Reliability & idempotency
