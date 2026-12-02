@@ -1,0 +1,152 @@
+# Tenant pod hardening (ValidatingAdmissionPolicy, built-in CEL — no webhook, nothing to be down).
+# Same style as the vault repo's k8s/injection-required-policy.yaml.
+#
+# WHAT: in every app namespace, refuse pods that are privileged, share the node's PID/IPC/network
+# namespaces, add capabilities beyond the Pod Security "baseline" set, or mount a hostPath that is
+# not on the explicit allowlist below. A second policy applies the same checks, with a narrower
+# allowlist, to Jobs/CronJobs/Pods created BY the yolo `opsrunner` ServiceAccount — checked at the
+# Job object itself, because the pod is created later by the job-controller (whose identity is not
+# opsrunner's), so a pod-level check alone cannot attribute it.
+#
+# WHY A POLICY AND NOT ONLY PodSecurity LABELS: PSA `enforce` on the yolo namespace would block
+# promtail and the db-snapshot jobs (hostPath), and PSA cannot express "this hostPath only". This
+# policy is the PRIMARY control because a name-selected binding (like the vault one) needs neither
+# a label nor the namespace to exist yet — app namespaces are created late by their Jenkins jobs on
+# a from-scratch bootstrap. PSA labels (tenant-isolation.sh) are the second layer.
+#
+# EXEMPTIONS (yolo only, exact path + pod-name prefix — the complete list of hostPath workloads):
+#   promtail-*                            /run/promtail  /var/log/pods  /var/lib/docker/containers
+#   db-snapshot-* , pg-restore-verify-*   /mnt/yolo-db-snapshots
+# yolo-mesh-mint is NOT bound: it carries its own enforce=baseline label and three VAPs.
+# To add a namespace: append it to BOTH `values` lists of the bindings below (and to
+# tenant-isolation.sh NAMESPACES). To add an exempt workload: extend the two allowlist expressions.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: tenant-pod-hardening
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  variables:
+    - name: containers
+      expression: >-
+        object.spec.containers +
+        (has(object.spec.initContainers) ? object.spec.initContainers : []) +
+        (has(object.spec.ephemeralContainers) ? object.spec.ephemeralContainers : [])
+    - name: podName
+      expression: >-
+        (has(object.metadata.name) && object.metadata.name != '') ? object.metadata.name :
+        (has(object.metadata.generateName) ? object.metadata.generateName : '')
+  validations:
+    - expression: >-
+        variables.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) ||
+        c.securityContext.privileged == false)
+      reason: Forbidden
+      message: "privileged containers are not allowed in app namespaces"
+    - expression: >-
+        (!has(object.spec.hostPID) || !object.spec.hostPID) &&
+        (!has(object.spec.hostIPC) || !object.spec.hostIPC) &&
+        (!has(object.spec.hostNetwork) || !object.spec.hostNetwork)
+      reason: Forbidden
+      message: "hostPID / hostIPC / hostNetwork are not allowed in app namespaces"
+    - expression: >-
+        variables.containers.all(c, !has(c.securityContext) || !has(c.securityContext.capabilities) ||
+        !has(c.securityContext.capabilities.add) ||
+        c.securityContext.capabilities.add.all(x, x in ['AUDIT_WRITE','CHOWN','DAC_OVERRIDE','FOWNER',
+        'FSETID','KILL','MKNOD','NET_BIND_SERVICE','SETFCAP','SETGID','SETPCAP','SETUID','SYS_CHROOT']))
+      reason: Forbidden
+      message: "adding Linux capabilities beyond the baseline set is not allowed in app namespaces"
+    - expression: >-
+        !has(object.spec.volumes) || object.spec.volumes.all(v, !has(v.hostPath) ||
+        (object.metadata.namespace == 'yolo' && (
+          (variables.podName.startsWith('promtail-') &&
+            v.hostPath.path in ['/run/promtail', '/var/log/pods', '/var/lib/docker/containers']) ||
+          ((variables.podName.startsWith('db-snapshot-') || variables.podName.startsWith('pg-restore-verify-')) &&
+            v.hostPath.path == '/mnt/yolo-db-snapshots'))))
+      reason: Forbidden
+      message: "hostPath volumes are not allowed in app namespaces (yolo: only promtail and the db-snapshot jobs, on their own paths)"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: tenant-pod-hardening-apps
+spec:
+  policyName: tenant-pod-hardening
+  validationActions: ["Deny", "Audit"]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: ["yolo", "predictonomy", "dyingpaleblue", "qcguy", "qcx", "aisucks", "bestrentaladmin", "ollama"]
+---
+# Jobs / CronJobs / Pods created by the opsrunner ServiceAccount.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: opsrunner-restricted
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["jobs", "cronjobs"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: from-opsrunner
+      expression: "request.userInfo.username == 'system:serviceaccount:yolo:opsrunner'"
+  variables:
+    - name: podSpec
+      expression: >-
+        object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec :
+        (object.kind == 'Job' ? object.spec.template.spec : object.spec)
+    - name: containers
+      expression: >-
+        variables.podSpec.containers +
+        (has(variables.podSpec.initContainers) ? variables.podSpec.initContainers : [])
+  validations:
+    - expression: >-
+        variables.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) ||
+        c.securityContext.privileged == false)
+      reason: Forbidden
+      message: "opsrunner may not create privileged workloads"
+    - expression: >-
+        (!has(variables.podSpec.hostPID) || !variables.podSpec.hostPID) &&
+        (!has(variables.podSpec.hostIPC) || !variables.podSpec.hostIPC) &&
+        (!has(variables.podSpec.hostNetwork) || !variables.podSpec.hostNetwork)
+      reason: Forbidden
+      message: "opsrunner may not use host PID/IPC/network namespaces"
+    - expression: >-
+        variables.containers.all(c, !has(c.securityContext) || !has(c.securityContext.capabilities) ||
+        !has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0)
+      reason: Forbidden
+      message: "opsrunner may not add Linux capabilities"
+    - expression: >-
+        !has(variables.podSpec.volumes) || variables.podSpec.volumes.all(v, !has(v.hostPath) ||
+        v.hostPath.path == '/mnt/yolo-db-snapshots')
+      reason: Forbidden
+      message: "opsrunner may not mount hostPath volumes (except the db-snapshot directory)"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: opsrunner-restricted-yolo
+spec:
+  policyName: opsrunner-restricted
+  validationActions: ["Deny", "Audit"]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: ["yolo"]
