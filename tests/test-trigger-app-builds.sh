@@ -8,6 +8,7 @@
 # twice; a FAILED upstream must not have the follow-on stacked on top; and the follow-on
 # must run once, after the normal loop — never inside it.
 set -u
+export TAB_SKIP_TENANT_ISOLATION=1   # the script would otherwise run the REAL tenant-isolation.sh against the live cluster
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/.." && pwd)"
 fail=0

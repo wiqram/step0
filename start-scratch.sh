@@ -219,6 +219,15 @@ fi
 # Best-effort: a tuning miss must not abort the bootstrap.
 "$(dirname "$SCRIPT_PATH")/tune-kubelet-log-rotation.sh" \
   || echo "WARN: kubelet log-rotation tuning failed; Loki may store duplicate log lines. Check: $(dirname "$SCRIPT_PATH")/tune-kubelet-log-rotation.sh --status"
+#################tenant isolation (SEC-ISO)#################
+# Keep pods off the home LAN (rules live in the node's netns, so they must be re-applied after every
+# `minikube start`) and install the admission policies that stop app namespaces running host-level
+# workloads. Both are idempotent and best-effort: a miss must not abort the bootstrap, and
+# verify-recovery.sh FAILs loudly if either is absent.
+"$(dirname "$SCRIPT_PATH")/pod-egress-guard.sh" --ensure \
+  || echo "WARN: pod-egress-guard failed — pods can reach the home LAN. Check: $(dirname "$SCRIPT_PATH")/pod-egress-guard.sh --status"
+"$(dirname "$SCRIPT_PATH")/tenant-isolation.sh" --ensure \
+  || echo "WARN: tenant-isolation failed — app namespaces lack host-workload admission policies. Check: $(dirname "$SCRIPT_PATH")/tenant-isolation.sh --status"
 #to install docker container registry — R8: self-managed + durable on sdb2 (NOT the ephemeral addon).
 # The addon stored blobs on the pod's ephemeral /var/lib/registry, so every cluster stop wiped all
 # images (cluster-wide ImagePullBackOff — the 2026-06-16 outage). We disable it and run our own

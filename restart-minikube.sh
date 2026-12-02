@@ -74,6 +74,11 @@ fi
 # restarts ONLY kubelet, only on a mismatch. See tune-kubelet-log-rotation.sh for the trace.
 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/tune-kubelet-log-rotation.sh" \
   || echo "WARN: kubelet log-rotation tuning failed; Loki may store duplicate log lines."
+
+# Tenant isolation (SEC-ISO): re-assert the pod->LAN egress block (lost with the node's netns on a
+# restart) and the admission policies. Idempotent; best-effort.
+"$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pod-egress-guard.sh" --ensure || echo "WARN: pod-egress-guard failed"
+"$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/tenant-isolation.sh" --ensure || echo "WARN: tenant-isolation failed"
 #to install docker container registry
 minikube addons enable registry
 # Resource metrics for `kubectl top` / HPAs. prometheus-adapter can't serve pod

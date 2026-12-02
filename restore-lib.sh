@@ -6,11 +6,26 @@
 # private-cloud-MM-DD-YY.tgz by the date EMBEDDED IN THE FILENAME (not lexical order,
 # not GCS listing order). Mirrors the date parse in backup-minikube-mnt.sh's prune.
 pick_latest_archive() {
-  sed -E 's#.*/private-cloud-([0-9]{2})-([0-9]{2})-([0-9]{2})\.tgz$#20\3-\1-\2 &#' \
+  sed -E 's#.*/private-cloud-([0-9]{2})-([0-9]{2})-([0-9]{2})\.tgz(\.age)?$#20\3-\1-\2 &#' \
     | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2} ' \
     | sort \
     | tail -1 \
     | awk '{print $2}'
+}
+
+# archive_is_age <file>: true if the file is age-encrypted. Tests the HEADER, never the name — a
+# renamed or truncated file must not be mistaken for plaintext (or the reverse).
+archive_is_age() { [ "$(head -c 21 "$1" 2>/dev/null)" = "age-encryption.org/v1" ]; }
+
+# restore_extract_cmd <archive> <stage> <identity-or-empty>: print the shell command that extracts
+# the archive, decrypting through `age -d` when needed. Plain .tgz archives (everything made before
+# encryption was switched on) keep the original command byte for byte.
+restore_extract_cmd() {
+  if archive_is_age "$1"; then
+    printf "age -d -i '%s' '%s' | sudo tar --numeric-owner -xpz -C '%s'" "$3" "$1" "$2"
+  else
+    printf "sudo tar --numeric-owner -xpzf '%s' -C '%s'" "$1" "$2"
+  fi
 }
 
 # restore_repo_manifest: emit "<target_dir> <git_url> <branch>" per infra/app repo to

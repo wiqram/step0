@@ -121,6 +121,30 @@ day=$(date +%m-%d-%y)
 hostname=$(hostname -s)
 archive_file="$hostname-$day.tgz"
 
+# ---- Encryption at rest (SEC-ISO-02) -------------------------------------------------------
+# Each archive carries Vault's root token + unseal key, SOPS age keys, SMB creds and the tailscale
+# identity, and lands on a NAS share that other hosts can read — so it is encrypted with `age` to
+# one or more PUBLIC recipient keys. The matching private identity is held OFFLINE by the operator
+# and is NOT needed (nor wanted) on this box to run the backup; restore-scratch.sh takes its path.
+# Recipients come from, in order: $BACKUP_AGE_RECIPIENTS_FILE, $SELFDIR/backup-age-recipients.txt
+# (committed — public keys only), or BACKUP_AGE_RECIPIENT in .env. With NONE configured the run
+# stays UNENCRYPTED and says so loudly in the push (so enabling this is never a surprise Monday
+# failure). With recipients configured but `age` missing/failing the run FAILS CLOSED: it never
+# silently falls back to a plaintext archive on a shared share.
+AGE_BIN="$(command -v age 2>/dev/null || true)"
+[ -n "$AGE_BIN" ] || for _c in /usr/local/bin/age /usr/bin/age /home/cloud/.local/bin/age; do [ -x "$_c" ] && { AGE_BIN="$_c"; break; }; done
+AGE_RECIPIENTS_FILE="${BACKUP_AGE_RECIPIENTS_FILE:-$SELFDIR/backup-age-recipients.txt}"
+if [ ! -s "$AGE_RECIPIENTS_FILE" ] && [ -r "$SELFDIR/.env" ]; then
+    _r="$(sed -n 's/^BACKUP_AGE_RECIPIENT=//p' "$SELFDIR/.env" | tail -1 | tr -d "'\"")"
+    if [ -n "$_r" ]; then AGE_RECIPIENTS_FILE="$(mktemp)"; echo "$_r" > "$AGE_RECIPIENTS_FILE"; fi
+fi
+ENCRYPT=0
+if [ -s "$AGE_RECIPIENTS_FILE" ] && grep -q '^age1' "$AGE_RECIPIENTS_FILE"; then
+    ENCRYPT=1; archive_file="$archive_file.age"
+else
+    note_warn "archive is UNENCRYPTED — no age recipient configured (backup-age-recipients.txt); the NAS copy is readable by anything that can mount the share"
+fi
+
 # Print start status message.
 echo "Backing up $backup_files and $backup_files2 and $backup_files3 and $backup_files4 and $backup_files5 and $backup_files6 and $backup_files7 to $dest/$archive_file"
 date
@@ -159,8 +183,30 @@ tar_start=$(date +%s)
 # which is why the corruption looked like random per-app inconsistency. Container UIDs are
 # numeric facts; the names are meaningless noise. restore-scratch.sh extracts with the same
 # flag, and handles older name-bearing archives the same way.
-tar -czf $dest/$archive_file --numeric-owner --exclude='*/ollama/models' --exclude='*/wd-backup/logs' --exclude='*/container-registry-images' --exclude='*/tailscale/tailscaled.log*' --exclude='*/tailscale/derpmap.cached.json' $backup_files $backup_files2 $backup_files3 $backup_files4 $backup_files5 $backup_files6 $backup_files7
-tar_rc=$?
+# umask 077: nothing from this run is ever group/world readable, even for an instant.
+umask 077
+if [ "$ENCRYPT" = 1 ]; then
+    if [ -z "$AGE_BIN" ]; then
+        echo "FATAL: recipients configured but no age binary found — refusing to write a plaintext archive." >&2
+        tar_rc=99; note_warn "age binary missing — NO archive written this week"
+    else
+        # Stream tar | age into a .partial name that matches no prune/ls glob, then rename only
+        # on success. Both exit codes are captured: `tar_rc=$?` after a pipe would be age's.
+        tar -cz --numeric-owner --exclude='*/ollama/models' --exclude='*/wd-backup/logs' --exclude='*/container-registry-images' --exclude='*/tailscale/tailscaled.log*' --exclude='*/tailscale/derpmap.cached.json' $backup_files $backup_files2 $backup_files3 $backup_files4 $backup_files5 $backup_files6 $backup_files7 | "$AGE_BIN" -R "$AGE_RECIPIENTS_FILE" -o "$dest/$archive_file.partial"
+        _ps=("${PIPESTATUS[@]}"); tar_rc=${_ps[0]}; age_rc=${_ps[1]}   # one copy: the first assignment would reset PIPESTATUS
+        if [ "$age_rc" -ne 0 ]; then
+            tar_rc=98; rm -f "$dest/$archive_file.partial"; note_warn "age encryption FAILED (rc=$age_rc) — NO archive written this week"
+        elif [ "$tar_rc" -le 1 ]; then
+            mv "$dest/$archive_file.partial" "$dest/$archive_file"
+        else
+            rm -f "$dest/$archive_file.partial"
+        fi
+    fi
+else
+    tar -czf $dest/$archive_file --numeric-owner --exclude='*/ollama/models' --exclude='*/wd-backup/logs' --exclude='*/container-registry-images' --exclude='*/tailscale/tailscaled.log*' --exclude='*/tailscale/derpmap.cached.json' $backup_files $backup_files2 $backup_files3 $backup_files4 $backup_files5 $backup_files6 $backup_files7
+    tar_rc=$?
+fi
+if [ "$ENCRYPT" != 1 ] || [ -e "$dest/$archive_file" ]; then chmod 0600 "$dest/$archive_file" 2>/dev/null || true; fi
 tar_elapsed=$(( $(date +%s) - tar_start ))
 if [ "$tar_rc" -eq 1 ]; then
     note_warn "tar exited 1 (some files changed while being read) — archive is usable but not a point-in-time snapshot"
@@ -193,10 +239,10 @@ declare -A latest_day    # YYMM -> highest day (DD) seen for that month
 declare -A latest_file   # YYMM -> file with that highest day
 
 # Pass 1: for older months, find the most recent (highest-day) backup per month.
-for f in "$dest/$hostname"-*.tgz; do
+for f in "$dest/$hostname"-*.tgz "$dest/$hostname"-*.tgz.age; do
     [ -e "$f" ] || continue
     base=$(basename "$f")
-    [[ "$base" =~ ^${hostname}-([0-9]{2})-([0-9]{2})-([0-9]{2})\.tgz$ ]] || continue
+    [[ "$base" =~ ^${hostname}-([0-9]{2})-([0-9]{2})-([0-9]{2})\.tgz(\.age)?$ ]] || continue
     mm="${BASH_REMATCH[1]}"; dd="${BASH_REMATCH[2]}"; yy="${BASH_REMATCH[3]}"
     ym="$yy$mm"                              # numeric YYMM, increases over time
     [ "$ym" -ge "$prev_ym" ] && continue     # current/previous month: keep all
@@ -207,10 +253,10 @@ for f in "$dest/$hostname"-*.tgz; do
 done
 
 # Pass 2: delete older-month backups that are not their month's most recent.
-for f in "$dest/$hostname"-*.tgz; do
+for f in "$dest/$hostname"-*.tgz "$dest/$hostname"-*.tgz.age; do
     [ -e "$f" ] || continue
     base=$(basename "$f")
-    [[ "$base" =~ ^${hostname}-([0-9]{2})-([0-9]{2})-([0-9]{2})\.tgz$ ]] || continue
+    [[ "$base" =~ ^${hostname}-([0-9]{2})-([0-9]{2})-([0-9]{2})\.tgz(\.age)?$ ]] || continue
     mm="${BASH_REMATCH[1]}"; dd="${BASH_REMATCH[2]}"; yy="${BASH_REMATCH[3]}"
     ym="$yy$mm"
     [ "$ym" -ge "$prev_ym" ] && continue
@@ -234,10 +280,10 @@ MAX_ARCHIVE_AGE_MONTHS="${MAX_ARCHIVE_AGE_MONTHS:-6}"
 if [ "$MAX_ARCHIVE_AGE_MONTHS" -gt 0 ] 2>/dev/null; then
     cutoff_ym=$(date -d "$(date +%Y-%m-01) -${MAX_ARCHIVE_AGE_MONTHS} month" +%y%m)
     echo "  age cap: dropping monthly archives older than ${MAX_ARCHIVE_AGE_MONTHS} months (before $cutoff_ym)"
-    for f in "$dest/$hostname"-*.tgz; do
+    for f in "$dest/$hostname"-*.tgz "$dest/$hostname"-*.tgz.age; do
         [ -e "$f" ] || continue
         base=$(basename "$f")
-        [[ "$base" =~ ^${hostname}-([0-9]{2})-([0-9]{2})-([0-9]{2})\.tgz$ ]] || continue
+        [[ "$base" =~ ^${hostname}-([0-9]{2})-([0-9]{2})-([0-9]{2})\.tgz(\.age)?$ ]] || continue
         mm="${BASH_REMATCH[1]}"; yy="${BASH_REMATCH[3]}"
         ym="$yy$mm"
         if [ "$ym" -lt "$cutoff_ym" ]; then
@@ -311,10 +357,10 @@ else
     declare -A wd_latest_file
 
     # Pass 1: for older months, find the most recent (highest-day) backup per month.
-    for f in "$WD_DEST/$hostname"-*.tgz; do
+    for f in "$WD_DEST/$hostname"-*.tgz "$WD_DEST/$hostname"-*.tgz.age; do
         [ -e "$f" ] || continue
         base=$(basename "$f")
-        [[ "$base" =~ ^${hostname}-([0-9]{2})-([0-9]{2})-([0-9]{2})\.tgz$ ]] || continue
+        [[ "$base" =~ ^${hostname}-([0-9]{2})-([0-9]{2})-([0-9]{2})\.tgz(\.age)?$ ]] || continue
         mm="${BASH_REMATCH[1]}"; dd="${BASH_REMATCH[2]}"; yy="${BASH_REMATCH[3]}"
         ym="$yy$mm"
         [ "$ym" -ge "$prev_ym" ] && continue
@@ -325,10 +371,10 @@ else
     done
 
     # Pass 2: delete older-month backups that are not their month's most recent.
-    for f in "$WD_DEST/$hostname"-*.tgz; do
+    for f in "$WD_DEST/$hostname"-*.tgz "$WD_DEST/$hostname"-*.tgz.age; do
         [ -e "$f" ] || continue
         base=$(basename "$f")
-        [[ "$base" =~ ^${hostname}-([0-9]{2})-([0-9]{2})-([0-9]{2})\.tgz$ ]] || continue
+        [[ "$base" =~ ^${hostname}-([0-9]{2})-([0-9]{2})-([0-9]{2})\.tgz(\.age)?$ ]] || continue
         mm="${BASH_REMATCH[1]}"; dd="${BASH_REMATCH[2]}"; yy="${BASH_REMATCH[3]}"
         ym="$yy$mm"
         [ "$ym" -ge "$prev_ym" ] && continue
@@ -348,10 +394,10 @@ else
     if [ "$MAX_ARCHIVE_AGE_MONTHS_WD" -gt 0 ] 2>/dev/null; then
         wd_cutoff_ym=$(date -d "$(date +%Y-%m-01) -${MAX_ARCHIVE_AGE_MONTHS_WD} month" +%y%m)
         echo "  age cap: dropping monthly archives older than ${MAX_ARCHIVE_AGE_MONTHS_WD} months (before $wd_cutoff_ym)"
-        for f in "$WD_DEST/$hostname"-*.tgz; do
+        for f in "$WD_DEST/$hostname"-*.tgz "$WD_DEST/$hostname"-*.tgz.age; do
             [ -e "$f" ] || continue
             base=$(basename "$f")
-            [[ "$base" =~ ^${hostname}-([0-9]{2})-([0-9]{2})-([0-9]{2})\.tgz$ ]] || continue
+            [[ "$base" =~ ^${hostname}-([0-9]{2})-([0-9]{2})-([0-9]{2})\.tgz(\.age)?$ ]] || continue
             mm="${BASH_REMATCH[1]}"; yy="${BASH_REMATCH[3]}"
             ym="$yy$mm"
             if [ "$ym" -lt "$wd_cutoff_ym" ]; then
@@ -410,7 +456,7 @@ fi
 #     # Pass 1: for older months, find the most recent (highest-day) backup per month.
 #     for obj in "${gcs_objs[@]}"; do
 #         base=$(basename "$obj")
-#         [[ "$base" =~ ^${hostname}-([0-9]{2})-([0-9]{2})-([0-9]{2})\.tgz$ ]] || continue
+#         [[ "$base" =~ ^${hostname}-([0-9]{2})-([0-9]{2})-([0-9]{2})\.tgz(\.age)?$ ]] || continue
 #         mm="${BASH_REMATCH[1]}"; dd="${BASH_REMATCH[2]}"; yy="${BASH_REMATCH[3]}"
 #         ym="$yy$mm"
 #         [ "$ym" -ge "$prev_ym" ] && continue     # current/previous month: keep all
@@ -423,7 +469,7 @@ fi
 #     # Pass 2: delete older-month non-latest objects — but only once past the floor.
 #     for obj in "${gcs_objs[@]}"; do
 #         base=$(basename "$obj")
-#         [[ "$base" =~ ^${hostname}-([0-9]{2})-([0-9]{2})-([0-9]{2})\.tgz$ ]] || continue
+#         [[ "$base" =~ ^${hostname}-([0-9]{2})-([0-9]{2})-([0-9]{2})\.tgz(\.age)?$ ]] || continue
 #         mm="${BASH_REMATCH[1]}"; dd="${BASH_REMATCH[2]}"; yy="${BASH_REMATCH[3]}"
 #         ym="$yy$mm"
 #         [ "$ym" -ge "$prev_ym" ] && continue
@@ -454,16 +500,16 @@ fi
 #
 ##############################################
 # Local: post-prune count + total bytes across every retained archive.
-local_count=$(ls -1 "$dest/$hostname"-*.tgz 2>/dev/null | wc -l)
-local_total=$(du -cb "$dest/$hostname"-*.tgz 2>/dev/null | tail -1 | cut -f1)
+local_count=$(ls -1 "$dest/$hostname"-*.tgz "$dest/$hostname"-*.tgz.age 2>/dev/null | wc -l)
+local_total=$(du -cb "$dest/$hostname"-*.tgz "$dest/$hostname"-*.tgz.age 2>/dev/null | tail -1 | cut -f1)
 this_size=$(stat -c %s "$dest/$archive_file" 2>/dev/null)
 local_avail=$(df -B1 --output=avail "$dest" 2>/dev/null | tail -1 | tr -d ' ')
 
 # Off-site: only meaningful while the NFS mount is up. Guarded so a dark NAS yields
 # "n/a" instead of a stat error (and the WARNING above already explains why).
 if mountpoint -q "$WD_MOUNT" 2>/dev/null; then
-    wd_count=$(ls -1 "$WD_DEST/$hostname"-*.tgz 2>/dev/null | wc -l)
-    wd_total=$(du -cb "$WD_DEST/$hostname"-*.tgz 2>/dev/null | tail -1 | cut -f1)
+    wd_count=$(ls -1 "$WD_DEST/$hostname"-*.tgz "$WD_DEST/$hostname"-*.tgz.age 2>/dev/null | wc -l)
+    wd_total=$(du -cb "$WD_DEST/$hostname"-*.tgz "$WD_DEST/$hostname"-*.tgz.age 2>/dev/null | tail -1 | cut -f1)
     wd_avail=$(df -B1 --output=avail "$WD_MOUNT" 2>/dev/null | tail -1 | tr -d ' ')
     wd_line="off-site (WD Cloud): $wd_count backups, $(ntfy_human_bytes "$wd_total") total, $(ntfy_human_bytes "$wd_avail") free"
 else
