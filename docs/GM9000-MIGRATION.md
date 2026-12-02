@@ -320,7 +320,7 @@ completed on 2026-08-06 — re-verify only if days have passed.)*
     `gh repo clone wiqram/step0 ~/Ideaprojects/STEP0` (§5.5–5.6).
 
 **F. The restore (~2–4 h, §6)**
-23. `cd ~/Ideaprojects/STEP0 && ./restore-scratch.sh` → type `restore`. Watch ntfy
+23. `cd ~/Ideaprojects/STEP0 && ./restore-scratch.sh` → type `restore`. **If the archive is `.tgz.age` (encrypted since SEC-ISO-02) have the offline age identity file on the box first and run `./restore-scratch.sh --age-identity <path>`** (else it prompts); see `docs/architecture.md` §7 "Encryption at rest". Watch ntfy
     `yolo-private-cloud-restore-scratch` + `-start-scratch`.
 24. When phase 1 finishes installing the NVIDIA driver: **reboot, then re-run
     `./restore-scratch.sh`** — it resumes from the phase marker. Verify `nvidia-smi`.

@@ -885,6 +885,41 @@ had silently pulled them back into the tar; `registry-catalog.txt` in the archiv
 and the **ollama models** (`*/ollama/models` excluded, re-pulled). See
 `docs/superpowers/specs/2026-06-30-restore-scratch-design.md`.
 
+### Encryption at rest — `.tgz.age` (SEC-ISO-02)
+
+Each weekly archive holds the Vault root token + unseal key, SOPS age keys, SMB credentials and the
+tailscale identity, and the NAS share it is copied to is reachable by other hosts. So
+`backup-minikube-mnt.sh` streams `tar | age -R backup-age-recipients.txt` and the result is
+`private-cloud-MM-DD-YY.tgz.age` (0600) both locally and on the NAS. Retention and the ntfy counts treat
+`.tgz` and `.tgz.age` as ONE series, so the switch-over needs no manual pruning.
+
+- **Recipients are public keys** (committed `backup-age-recipients.txt`, or `BACKUP_AGE_RECIPIENT` in `.env`).
+  The private **identity is held offline by the operator and need not exist on this box**. With no
+  recipient configured the run stays plaintext and the weekly push carries an UNENCRYPTED warning;
+  with recipients configured but `age` missing/failing it **fails closed** (no archive that week,
+  FAILED push) — it never silently writes plaintext to a shared share.
+- **Generate the keypair** (do this on a machine you trust, then copy the identity OFFLINE — password
+  manager + USB — before relying on it; a lost identity means every encrypted archive is unopenable):
+  `age-keygen -o backup-age.key` → put the `age1…` public line in `backup-age-recipients.txt`.
+  Use **two recipients** (two independent offline copies). If the identity is kept on this box at
+  `~/.vault/backup-age.key`, note `~/.vault` is itself inside the archive — harmless (it sits inside the
+  encryption) but it is then NOT an offline copy; the point of the key is the copy that is not here.
+- **Restore:** `./restore-scratch.sh --age-identity /path/to/backup-age.key` (or `RESTORE_AGE_IDENTITY`, or
+  it prompts). Decryption is piped into `tar`; plaintext never lands on disk. Plain `.tgz` archives made
+  before encryption still restore with no identity. Phase 1 installs `age`.
+- **Existing archives are NOT re-encrypted or deleted** by this change; they age out through retention.
+  Re-encrypting them (`age -R … -o X.tgz.age X.tgz`, verify, then remove) is a separate, deliberate step.
+- **Permissions:** archives are written 0600. Over NFSv3 the uid is client-asserted, so permissions are
+  hygiene, not a control — encryption and the export restriction below are the controls.
+
+### Restricting the NAS export (manual — WD OS3 is not scriptable)
+
+In the WD Cloud dashboard: Shares → `private-cloud` → NFS access → replace `*` with `192.168.50.53`
+(this host; **first give it a DHCP reservation**, or a changed address locks DR out), enable
+`root_squash`. Pods are separately kept off the LAN by `pod-egress-guard.sh` (pod egress is
+masqueraded to this host's address, so the export restriction alone would not exclude them).
+`verify-recovery.sh` FAILs while the export is open to `*`.
+
 ### Backup retention convention — apply to **every** backup cron job
 
 **Standard for all backup cron jobs in this setup** (new ones must replicate it):
