@@ -1,0 +1,4 @@
+# PUBLIC age recipients for the weekly DR archive (backup-minikube-mnt.sh). Public keys only.
+# Private identities are held OFFLINE by the operator. Add a SECOND recipient (independent offline copy).
+# recipient 1: generated 2026-12-02 on this host at ~/.vault/backup-age.key (copy it OFFLINE)
+age19du5gs06jgzv8svwha57zggd7ljugf009x6wm2yldl94jm6jvq9q8mlv4e
