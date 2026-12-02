@@ -875,7 +875,7 @@ _latest="$(ls -1 "$WD_DR_MOUNT"/private-cloud-*.tgz "$WD_DR_MOUNT"/private-cloud
 if [ -z "$_latest" ]; then warn "no DR archive found to check"
 elif [ ! -r "$_latest" ]; then warn "latest archive $_latest not readable by this user — cannot check its header (re-run with sudo)"
 else
-  if [ "$(head -c 21 "$_latest" 2>/dev/null)" = "age-encryption.org/v1" ]; then pass "latest archive is age-encrypted ($(basename "$_latest"))"
+  if [ "$(head -c 21 "$_latest" 2>/dev/null | tr -d "\0")" = "age-encryption.org/v1" ]; then pass "latest archive is age-encrypted ($(basename "$_latest"))"
   else fail "latest archive $(basename "$_latest") is NOT encrypted — it holds the Vault root token + unseal key. Configure backup-age-recipients.txt and re-run the backup"; fi
   _mode="$(stat -c %a "$_latest" 2>/dev/null)"
   case "$_mode" in *[0-7]0) pass "latest archive is not world-readable ($_mode)" ;; *) fail "latest archive is world-accessible (mode $_mode): chmod 0600 it" ;; esac
