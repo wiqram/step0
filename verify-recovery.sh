@@ -881,9 +881,11 @@ else
   case "$_mode" in *[0-7]0) pass "latest archive is not world-readable ($_mode)" ;; *) fail "latest archive is world-accessible (mode $_mode): chmod 0600 it" ;; esac
 fi
 if have showmount; then
-  _exp="$(showmount -e "$WD_DR_NAS" 2>/dev/null | grep "$WD_DR_EXPORT" || true)"
+  # The WD lists the share under its DEVICE path (/mnt/HD/HD_a2/<share>), not the /nfs/<share>
+  # alias we mount — so match on the share's basename, or this check silently never runs.
+  _exp="$(showmount -e "$WD_DR_NAS" 2>/dev/null | grep -E "/$(basename "$WD_DR_EXPORT")[[:space:]]" || true)"
   case "$_exp" in
-    "") : ;;  # OS3 often lists nothing; informational only
+    "") warn "could not read the NAS export list for $(basename "$WD_DR_EXPORT") — export restriction unverified" ;;
     *"*"*|*"(everyone)"*) fail "NAS export $WD_DR_EXPORT is open to '*' — restrict it to this host in the WD dashboard (docs/architecture.md §7, 'Restricting the NAS export')" ;;
     *) pass "NAS export $WD_DR_EXPORT is restricted (${_exp//  / })" ;;
   esac
