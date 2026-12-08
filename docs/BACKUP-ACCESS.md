@@ -36,7 +36,7 @@ Two things are excluded and rebuilt instead: registry blobs and ollama models.
 |---|---|
 | Private key (identity) | **`~/.vault/backup-age.key`** on prod = `/home/cloud/.vault/backup-age.key` (mode 0600, 184 bytes, one `AGE-SECRET-KEY-1…` line) |
 | Public key (recipient) | `age19du5gs06jgzv8svwha57zggd7ljugf009x6wm2yldl94jm6jvq9q8mlv4e`, in `STEP0/backup-age-recipients.txt` |
-| Offline copies | **OPERATOR: fill in — Google Drive: `<path>` · OneDrive: `<path>`** |
+| Offline copies | **Google Drive:** Google Doc titled "Private Cloud" (operator's personal Drive). **OneDrive:** OneNote notebook "Yolo Trading Platform" → section "private cloud" → page "private-cloud DR backup key (backup-age.key)", attached as `backup-age`, next to `cluster-keys` (the Vault root token + unseal key). Both copies were stored on 2026-12-08. |
 
 The copy on prod **does not count as a backup of the key**. It is lost with the box, and the copy
 inside each archive is locked inside the encryption it would unlock. Only the offline copies
