@@ -246,6 +246,11 @@ minikube addons enable metrics-server
 #minikube addons enable dashboard
 minikube addons enable nvidia-gpu-device-plugin
 #minikube addons enable nvidia-driver-installer
+# SEC-KSDEFAULT: minikube binds cluster-admin to kube-system:default on cluster init, and the
+# registry/registry-proxy/nvidia-device-plugin pods run as that SA. Strip the binding + token
+# automount AFTER the addon enables above. Best-effort; verify-recovery.sh FAILs if not enforced.
+"$(dirname "$SCRIPT_PATH")/kube-system-sa-guard.sh" --ensure \
+  || echo "WARN: kube-system-sa-guard failed — kube-system:default may still be cluster-admin. Check: $(dirname "$SCRIPT_PATH")/kube-system-sa-guard.sh --status"
 #MINIKUBEIP=$(minikube ip)
 #allow minikube to connect to local docker images
 #eval $(minikube -p minikube docker-env)

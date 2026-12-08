@@ -90,6 +90,8 @@ minikube addons enable metrics-server
 #minikube addons enable dashboard
 minikube addons enable nvidia-gpu-device-plugin
 #minikube addons enable nvidia-driver-installer
+# SEC-KSDEFAULT: keep kube-system:default free of RBAC + token automount (see kube-system-sa-guard.sh).
+"$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/kube-system-sa-guard.sh" --ensure || echo "WARN: kube-system-sa-guard failed"
 #MINIKUBEIP=$(minikube ip)
 #allow minikube to connect to local docker images
 #eval $(minikube -p minikube docker-env)

@@ -869,6 +869,14 @@ if [ -x "$VR_SELFDIR/pod-egress-guard.sh" ]; then
     *) fail "pod->LAN egress block NOT enforced — pods can reach the NAS and router. Apply: ./pod-egress-guard.sh --ensure" ;;
   esac
 fi
+# --- (2b) kube-system:default holds no RBAC and mounts no token (SEC-KSDEFAULT)
+if [ -x "$VR_SELFDIR/kube-system-sa-guard.sh" ]; then
+  "$VR_SELFDIR/kube-system-sa-guard.sh" --status >/dev/null 2>&1; case $? in
+    0) pass "kube-system:default has no RBAC binding and automountServiceAccountToken=false" ;;
+    2) warn "kube-system-sa-guard: API unreadable — cannot verify" ;;
+    *) fail "kube-system:default still holds an RBAC binding or auto-mounts its token (minikube-rbac = cluster-admin). Apply: ./kube-system-sa-guard.sh --ensure" ;;
+  esac
+fi
 # --- (3) the DR archives: encrypted, not world-readable, export not open to '*'
 _latest="$(ls -1 "$WD_DR_MOUNT"/private-cloud-*.tgz "$WD_DR_MOUNT"/private-cloud-*.tgz.age /mnt/minikube-backups/private-cloud-*.tgz /mnt/minikube-backups/private-cloud-*.tgz.age 2>/dev/null \
   | sed -E 's#.*/private-cloud-([0-9]{2})-([0-9]{2})-([0-9]{2})\.tgz(\.age)?$#20\3-\1-\2 &#' | sort | tail -1 | cut -d' ' -f2-)"

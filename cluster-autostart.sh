@@ -153,6 +153,27 @@ self_heal_pod_egress() {
   return 0
 }
 
+# Keep kube-system:default powerless (SEC-KSDEFAULT): minikube re-creates the cluster-admin binding
+# `minikube-rbac` on cluster init. Quiet no-op when enforced; pages when it had to re-apply, and a
+# refusal/failure at most once a day (rc 2 = API not readable yet — transient, no page).
+# Best-effort: never changes this script's exit code.
+self_heal_kube_system_sa() {
+  local out rc
+  out="$("$SELFDIR/kube-system-sa-guard.sh" --ensure 2>&1)"; rc=$?
+  case "$out" in *"already enforced"*) return 0 ;; esac
+  printf '%s\n' "$out" | while IFS= read -r l; do log "kube-system-sa: $l"; done
+  if [ "$rc" -eq 0 ]; then
+    ntfy "kube-system:default de-privileged again" "Something re-bound kube-system:default (minikube re-creates minikube-rbac on cluster init); kube-system-sa-guard.sh removed it. See cluster-autostart.log." default "wrench,cloud"
+  elif [ "$rc" -ne 2 ]; then
+    local stamp="$LOGDIR/.kube-system-sa-alerted"
+    if [ -z "$(find "$stamp" -mmin -1440 2>/dev/null)" ]; then
+      touch "$stamp"
+      ntfy "kube-system-sa-guard FAILED" "kube-system-sa-guard.sh exited $rc — kube-system:default may still hold RBAC. Run ./kube-system-sa-guard.sh --status. (Paged at most once a day.)"
+    fi
+  fi
+  return 0
+}
+
 # Single instance (the */10 watchdog no-ops while a run is in flight).
 exec 9>"$LOCK"; flock -n 9 || exit 0
 
@@ -187,12 +208,12 @@ fi
 
 # 5. Container is running — let k8s self-heal first; only reconcile if it stays unhealthy.
 k8s_ok(){ minikube status -o json 2>/dev/null | grep -q '"APIServer":"Running"' && minikube status -o json 2>/dev/null | grep -q '"Kubelet":"Running"'; }
-for _ in $(seq 1 40); do k8s_ok && { log "cluster healthy (container up, APIServer+Kubelet Running)"; self_heal_vault_injection; self_heal_kubelet_log_rotation; self_heal_pod_egress; self_heal_dead_rs_pods; exit 0; }; sleep 3; done
+for _ in $(seq 1 40); do k8s_ok && { log "cluster healthy (container up, APIServer+Kubelet Running)"; self_heal_vault_injection; self_heal_kubelet_log_rotation; self_heal_pod_egress; self_heal_kube_system_sa; self_heal_dead_rs_pods; exit 0; }; sleep 3; done
 
 # 6. Up but unhealthy after ~2min -> reconcile with `minikube start` (fixes kubeconfig/IP + control plane).
 log "container running but k8s unhealthy after 120s — reconciling with 'minikube start --driver=docker'"
 if timeout 360 minikube start --driver=docker >>"$LOG" 2>&1; then
-  if k8s_ok; then log "reconcile OK — cluster healthy"; self_heal_vault_injection; self_heal_kubelet_log_rotation; self_heal_pod_egress; self_heal_dead_rs_pods; ntfy "minikube cluster auto-recovered" "Host rebooted; cluster reconciled to healthy via minikube start." default "white_check_mark,cloud"; exit 0
+  if k8s_ok; then log "reconcile OK — cluster healthy"; self_heal_vault_injection; self_heal_kubelet_log_rotation; self_heal_pod_egress; self_heal_kube_system_sa; self_heal_dead_rs_pods; ntfy "minikube cluster auto-recovered" "Host rebooted; cluster reconciled to healthy via minikube start." default "white_check_mark,cloud"; exit 0
   else log "minikube start returned but k8s still unhealthy"; ntfy "minikube auto-recover INCOMPLETE" "minikube start ran but APIServer/Kubelet not Running — manual check needed."; exit 1; fi
 else
   log "minikube start FAILED — manual recovery needed (possibly from-scratch). NOT auto-deleting."
