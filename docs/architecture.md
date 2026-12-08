@@ -904,7 +904,7 @@ tailscale identity, and the NAS share it is copied to is reachable by other host
   Use **two recipients** (two independent offline copies). If the identity is kept on this box at
   `~/.vault/backup-age.key`, note `~/.vault` is itself inside the archive — harmless (it sits inside the
   encryption) but it is then NOT an offline copy; the point of the key is the copy that is not here.
-- **Restore:** `./restore-scratch.sh --age-identity /path/to/backup-age.key` (or `RESTORE_AGE_IDENTITY`, or
+- **Restore:** (manual access + key locations: `docs/BACKUP-ACCESS.md`) `./restore-scratch.sh --age-identity /path/to/backup-age.key` (or `RESTORE_AGE_IDENTITY`, or
   it prompts). Decryption is piped into `tar`; plaintext never lands on disk. Plain `.tgz` archives made
   before encryption still restore with no identity. Phase 1 installs `age`.
 - **Existing archives are NOT re-encrypted or deleted** by this change; they age out through retention.

@@ -24,6 +24,7 @@ deliberately stay at the **repo root** and must not be moved into this directory
 |---|---|
 | [`GM9000-MIGRATION.md`](./GM9000-MIGRATION.md) | Prod OS-disk swap to a 4TB NVMe: partition plan, pre-shutdown quiesced backup, phase-by-phase `restore-scratch.sh` walkthrough |
 | [`DEVBOX-9100PRO-MIGRATION.md`](./DEVBOX-9100PRO-MIGRATION.md) | The dev box's equivalent M.2 swap (Samsung 9100 PRO, dual-boot Windows/Ubuntu, ollama + 10GbE rewiring) |
+| [`BACKUP-ACCESS.md`](./BACKUP-ACCESS.md) | **Getting at the DR backups by hand**: where they are (6TB WD Cloud `.169`, not the 16TB), the age decryption key and its offline copies, open/list/extract one file, full rebuild |
 | [`UBUNTU-UPGRADE.md`](./UBUNTU-UPGRADE.md) | The `private-cloud` host 24.04 LTS → 26.04 LTS upgrade |
 | [`VAULT-SECRETS.md`](./VAULT-SECRETS.md) | Secrets and the Vault workflow (the vault repo owns the detail) |
 
