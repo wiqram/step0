@@ -33,7 +33,12 @@ dyingpaleblue    dyingpaleblue          build                dying
 # non-empty but is not load-bearing (the request authenticates via JENKINS_CRED).
 aisucks          aisucks                build                aisucks
 ollama           ollama                 build                ollama
-qcx              QCX                    build                qcx
+# qcx RETIRED 2026-12-08 at the operator's request ("no longer needed"): commented out so
+# start-scratch.sh -> trigger-app-builds.sh no longer deploys it. Live workload removed
+# (deploy/hpa/svc NodePort 30060/ingress deleted; the empty `qcx` namespace was left) and the
+# Jenkins job QCX DISABLED, because its SCMTrigger would otherwise redeploy on a push to
+# wiqram/qcx. To bring it back: uncomment this row, re-enable the job, run trigger-app-builds.sh.
+# qcx              QCX                    build                qcx
 prop-investech   prop-investech         build                prop-investech
 yolo             trading-microservices  buildWithParameters  yolo
 # robinstocks added 2026-11-13 — a FOLLOW-ON, not an independent deploy. Jenkins fires the
