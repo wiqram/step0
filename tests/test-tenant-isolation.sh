@@ -28,4 +28,5 @@ grep -q "yolo-mesh-mint" <(grep -A3 'values:' "$M") && { echo "FAIL: mesh-mint m
 eq "$(grep -c 'validationActions: \["Deny"' "$M")" 2 "both bindings Deny"
 grep -q "system:serviceaccount:yolo:opsrunner" "$M" && echo "ok: opsrunner policy present" || { echo "FAIL: opsrunner"; fail=1; }
 grep -q "'jobs', 'cronjobs'\|\"jobs\", \"cronjobs\"" "$M" && echo "ok: opsrunner policy matches Jobs/CronJobs" || { echo "FAIL: jobs match"; fail=1; }
+grep -q "startsWith('mongo-restore-verify-')" "$M" && grep -q "vm.readOnly" "$M" && ! grep -q "yolo-db-snapshots/\*" "$M" && echo "ok: restore test is named, read-only, no wildcard" || { echo "FAIL: restore-test exemption"; fail=1; }
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo FAILURES; exit 1; }

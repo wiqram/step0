@@ -17,6 +17,8 @@
 # EXEMPTIONS (yolo only, exact path + pod-name prefix — the complete list of hostPath workloads):
 #   promtail-*                            /run/promtail  /var/log/pods  /var/lib/docker/containers
 #   db-snapshot-* , pg-restore-verify-*   /mnt/yolo-db-snapshots
+#   mongo-restore-verify-*                /mnt/yolo-db-snapshots/{private,notifications,quant,assistant}
+#                                         type Directory, and every mount of them readOnly (operator yes, 2026-12-24)
 # yolo-mesh-mint is NOT bound: it carries its own enforce=baseline label and three VAPs.
 # To add a namespace: append it to BOTH `values` lists of the bindings below (and to
 # tenant-isolation.sh NAMESPACES). To add an exempt workload: extend the two allowlist expressions.
@@ -67,9 +69,15 @@ spec:
           (variables.podName.startsWith('promtail-') &&
             v.hostPath.path in ['/run/promtail', '/var/log/pods', '/var/lib/docker/containers']) ||
           ((variables.podName.startsWith('db-snapshot-') || variables.podName.startsWith('pg-restore-verify-')) &&
-            v.hostPath.path == '/mnt/yolo-db-snapshots'))))
+            v.hostPath.path == '/mnt/yolo-db-snapshots') ||
+          (variables.podName.startsWith('mongo-restore-verify-') &&
+            v.hostPath.path in ['/mnt/yolo-db-snapshots/private', '/mnt/yolo-db-snapshots/notifications',
+            '/mnt/yolo-db-snapshots/quant', '/mnt/yolo-db-snapshots/assistant'] &&
+            has(v.hostPath.type) && v.hostPath.type == 'Directory' &&
+            variables.containers.all(c, !has(c.volumeMounts) || c.volumeMounts.all(vm, vm.name != v.name ||
+            (has(vm.readOnly) && vm.readOnly)))))))
       reason: Forbidden
-      message: "hostPath volumes are not allowed in app namespaces (yolo: only promtail and the db-snapshot jobs, on their own paths)"
+      message: "hostPath volumes are not allowed in app namespaces (yolo: only promtail, the db-snapshot jobs and the read-only restore test, on their own paths)"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
